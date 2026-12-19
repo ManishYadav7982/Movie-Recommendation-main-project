@@ -6,26 +6,41 @@ import {
     Calendar, TrendingUp, Loader2, Users,
     Clapperboard, Play, Youtube
 } from "lucide-react";
+import { API_BASE_URL } from "../api";
 
 
 
 export default function MovieDetails() {
     const { id } = useParams();
     const navigate = useNavigate();
-    const [movie, setMovie] = useState(null);
-    const [loading, setLoading] = useState(true);
+    const [state, setState] = useState({ id: null, movie: null });
+
+    const loading = state.id !== id;
+    const movie = state.id === id ? state.movie : null;
+
+    const handleBack = () => {
+        if (window.history.length > 1) {
+            navigate(-1);
+        } else {
+            navigate("/");
+        }
+    };
 
     useEffect(() => {
+        let active = true;
         window.scrollTo(0, 0);
-        // Ensure the URL matches your backend environment (5000 or 5001)
         axios
-            .get(`${import.meta.env.VITE_API_URL}/api/movie/${id}`)
+            .get(`${API_BASE_URL}/api/movie/${id}`)
             .then((res) => {
-                setMovie(res.data);
-                setLoading(false);
+                if (active) setState({ id, movie: res.data });
             })
-            .catch(() => setLoading(false));
+            .catch(() => {
+                if (active) setState({ id, movie: null });
+            });
 
+        return () => {
+            active = false;
+        };
     }, [id]);
 
     if (loading) return (
@@ -35,8 +50,14 @@ export default function MovieDetails() {
     );
 
     if (!movie) return (
-        <div className="min-h-screen bg-black text-white flex items-center justify-center font-bold">
-            Movie not found.
+        <div className="min-h-screen bg-black text-white flex flex-col gap-6 items-center justify-center font-bold">
+            <p className="text-xl">Movie not found.</p>
+            <button
+                onClick={() => navigate("/")}
+                className="px-6 py-2 bg-yellow-500 text-black rounded-full font-bold hover:scale-105 transition-transform"
+            >
+                Back to Home
+            </button>
         </div>
     );
 
@@ -48,7 +69,7 @@ export default function MovieDetails() {
                 <div className="absolute inset-0 bg-gradient-to-b from-transparent to-black z-10" />
                 <div className="absolute inset-0 bg-yellow-500/5 backdrop-blur-3xl" />
                 <button
-                    onClick={() => navigate(-1)}
+                    onClick={handleBack}
                     className="relative z-20 m-8 flex items-center gap-2 px-6 py-2 bg-white/10 backdrop-blur-md border border-white/20 rounded-full hover:bg-yellow-500 hover:text-black transition-all font-bold group"
                 >
                     <ArrowLeft size={18} className="group-hover:-translate-x-1 transition-transform" />
@@ -70,18 +91,18 @@ export default function MovieDetails() {
 
                             <div className="flex flex-wrap gap-6 text-lg font-bold">
                                 <span className="flex items-center gap-2 text-yellow-400">
-                                    <Star className="fill-yellow-400" size={20} /> {movie.vote_average}/10
+                                    <Star className="fill-yellow-400" size={20} /> {movie.vote_average != null ? `${movie.vote_average}/10` : "N/A"}
                                 </span>
                                 <span className="flex items-center gap-2 text-slate-400">
-                                    <Clock size={20} /> {movie.runtime} min
+                                    <Clock size={20} /> {movie.runtime != null ? `${movie.runtime} min` : "N/A"}
                                 </span>
                                 <span className="flex items-center gap-2 text-slate-400">
-                                    <Calendar size={20} /> {movie.release_date}
+                                    <Calendar size={20} /> {movie.release_date || "N/A"}
                                 </span>
                             </div>
 
                             <p className="text-xl text-slate-300 leading-relaxed italic opacity-90 border-l-4 border-yellow-500 pl-6">
-                                "{movie.overview}"
+                                "{movie.overview || "No overview available."}"
                             </p>
 
                             <div className="flex flex-wrap gap-3">
@@ -96,14 +117,14 @@ export default function MovieDetails() {
                         {/* Watch & Trailer Actions */}
                         <div className="flex flex-wrap gap-4 pt-4 border-t border-white/10">
                             <button
-                                onClick={() => window.open(`https://www.netflix.com/search?q=${encodeURIComponent(movie.title)}`, '_blank')}
+                                onClick={() => window.open(`https://www.netflix.com/search?q=${encodeURIComponent(movie.title || "")}`, "_blank", "noopener,noreferrer")}
                                 className="flex items-center gap-3 px-10 py-5 bg-white text-black rounded-2xl font-black hover:bg-yellow-500 transition-all hover:scale-105 active:scale-95"
                             >
                                 <Play size={22} fill="black" /> Watch on Netflix
                             </button>
 
                             <button
-                                onClick={() => window.open(`https://www.youtube.com/results?search_query=${encodeURIComponent(movie.title + " official trailer")}`, '_blank')}
+                                onClick={() => window.open(`https://www.youtube.com/results?search_query=${encodeURIComponent((movie.title || "") + " official trailer")}`, "_blank", "noopener,noreferrer")}
                                 className="flex items-center gap-3 px-10 py-5 bg-white/5 backdrop-blur-md border border-white/20 rounded-2xl font-black text-white hover:bg-white/10 transition-all active:scale-95"
                             >
                                 <Youtube size={22} className="text-red-600" /> Watch Trailer

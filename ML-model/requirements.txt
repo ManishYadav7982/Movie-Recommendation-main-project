@@ -2,4 +2,5 @@ Flask
 flask-cors
 pandas
 scikit-learn
+python-dotenv
 gunicorn

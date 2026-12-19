@@ -3,6 +3,7 @@ import { useState, useEffect } from "react";
 import axios from "axios";
 import Home from "./views/Home";
 import MovieDetails from "./components/MovieDetails";
+import { API_BASE_URL } from "./api";
 
 export default function App() {
   const [allMovies, setAllMovies] = useState([]);
@@ -13,8 +14,12 @@ export default function App() {
   });
 
   useEffect(() => {
-    axios.get(`${import.meta.env.VITE_API_URL}/api/movies`)
-      .then(res => setAllMovies(res.data))
+    axios.get(`${API_BASE_URL}/api/movies`)
+      .then(res => {
+        if (Array.isArray(res.data)) {
+          setAllMovies(res.data);
+        }
+      })
       .catch(() => { });
   }, []);
 

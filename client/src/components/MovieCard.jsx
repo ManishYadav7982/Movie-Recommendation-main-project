@@ -3,8 +3,8 @@ import { useNavigate } from "react-router-dom";
 
 export default function MovieCard({ movie }) {
   const navigate = useNavigate();
-  const displayTitle = typeof movie === 'string' ? movie : movie.title;
-  const movieId = movie.id || movie; 
+  const displayTitle = typeof movie === "string" ? movie : movie.title;
+  const movieId = typeof movie === "object" && movie !== null ? movie.id : movie;
   return (
     <div
       onClick={() => navigate(`/movie/${movieId}`)}

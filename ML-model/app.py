@@ -1,91 +1,197 @@
-print(" THIS APP.PY IS RUNNING ")
-
-from flask import Flask, request, jsonify
-import pickle
-import pandas as pd
+import ast
 import os
-from dotenv import load_dotenv
+from pathlib import Path
 
-# load env file
+import pandas as pd
+from dotenv import load_dotenv
+from flask import Flask, jsonify, request
+from flask_cors import CORS
+from sklearn.feature_extraction.text import CountVectorizer
+from sklearn.metrics.pairwise import cosine_similarity
+
 load_dotenv()
+
+BASE_DIR = Path(__file__).resolve().parent
+MOVIES_CSV = Path(os.getenv("MOVIES_CSV_PATH", BASE_DIR / "tmdb_5000_movies.csv"))
+CREDITS_CSV = Path(os.getenv("CREDITS_CSV_PATH", BASE_DIR / "tmdb_5000_credits.csv"))
+
+
+def _safe_names(text, limit=None):
+    try:
+        items = ast.literal_eval(text)
+    except (ValueError, SyntaxError):
+        return []
+    names = [item["name"] for item in items if isinstance(item, dict) and "name" in item]
+    return names[:limit] if limit is not None else names
+
+
+def _fetch_directors(text):
+    try:
+        items = ast.literal_eval(text)
+    except (ValueError, SyntaxError):
+        return []
+    return [
+        item["name"]
+        for item in items
+        if isinstance(item, dict) and item.get("job") == "Director" and "name" in item
+    ]
+
+
+def _collapse(names):
+    return [name.replace(" ", "") for name in names]
+
+
+def _load_data():
+    movies_raw = pd.read_csv(MOVIES_CSV)
+    credits_raw = pd.read_csv(CREDITS_CSV)
+
+    # Keep all metadata in a single aligned DataFrame so row index matches both
+    # the feature matrix and /movie/<id> lookups.
+    merged = movies_raw.merge(credits_raw, on="title", suffixes=("", "_credits"))
+    merged = merged[
+        [
+            "movie_id",
+            "title",
+            "overview",
+            "genres",
+            "keywords",
+            "cast",
+            "crew",
+            "release_date",
+            "runtime",
+            "vote_average",
+            "budget",
+            "revenue",
+        ]
+    ].copy()
+
+    # Only drop rows missing fields required for content-based matching.
+    merged = merged.dropna(subset=["overview", "genres", "keywords", "cast", "crew"])
+    merged = merged.drop_duplicates(subset=["movie_id"]).reset_index(drop=True)
+
+    merged["genres_list"] = merged["genres"].apply(_safe_names)
+    merged["keywords_list"] = merged["keywords"].apply(_safe_names)
+    merged["cast_list"] = merged["cast"].apply(lambda x: _safe_names(x, limit=5))
+    merged["crew_list"] = merged["crew"].apply(_fetch_directors)
+
+    tags = (
+        merged["overview"].astype(str).apply(str.split)
+        + merged["genres_list"].apply(_collapse)
+        + merged["keywords_list"].apply(_collapse)
+        + merged["cast_list"].apply(lambda x: _collapse(x[:3]))
+        + merged["crew_list"].apply(_collapse)
+    )
+    tags_text = tags.apply(lambda tokens: " ".join(tokens))
+
+    # Sparse CountVectorizer matrix uses only a few MB of RAM instead of a ~185 MB pickle.
+    vectorizer = CountVectorizer(max_features=5000, stop_words="english")
+    feature_matrix = vectorizer.fit_transform(tags_text)
+
+    title_to_index = {}
+    for idx, title in enumerate(merged["title"]):
+        key = str(title).strip().lower()
+        title_to_index.setdefault(key, idx)
+
+    return merged, feature_matrix, title_to_index
+
+
+movies_df, feature_matrix, title_to_index = _load_data()
+movie_titles = movies_df["title"].tolist()
 
 app = Flask(__name__)
 
-# Load data
-movies = pickle.load(open(os.getenv("MOVIE_LIST_PATH"), "rb"))
-similarity = pickle.load(open(os.getenv("SIMILARITY_PATH"), "rb"))
-movies_info = pickle.load(open(os.getenv("MOVIE_INFO_PATH"), "rb"))
-movies_infomation = pickle.load(open(os.getenv("MOVIE_INFORMATION_PATH"), "rb"))
+# Support comma-separated CORS_ORIGINS in production (defaults to "*" for easy setup).
+raw_origins = os.getenv("CORS_ORIGINS", "*").strip()
+origins = "*" if raw_origins == "*" else [o.strip() for o in raw_origins.split(",") if o.strip()]
+CORS(app, origins=origins)
+
+
+def _clean_str(value):
+    return None if pd.isna(value) else str(value)
+
+
+def _clean_int(value):
+    return None if pd.isna(value) else int(value)
+
+
+def _clean_float(value):
+    return None if pd.isna(value) else float(value)
+
+
+@app.route("/", methods=["GET"])
+@app.route("/health", methods=["GET"])
+@app.route("/api/health", methods=["GET"])
+def health():
+    return jsonify({"status": "ok", "movies_loaded": len(movies_df)})
 
 
 @app.route("/recommend", methods=["POST"])
+@app.route("/api/recommend", methods=["POST"])
 def recommend():
-    data = request.get_json()
-    movie = data["movie"].strip().lower()
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get("movie"), str):
+        return jsonify({"error": "Request body must include a 'movie' string"}), 400
 
-    movies["title_lower"] = movies["title"].str.lower()
-
-    if movie not in movies["title_lower"].values:
+    query = data["movie"].strip().lower()
+    if not query:
         return jsonify([])
 
-    index = movies[movies["title_lower"] == movie].index[0]
-    distances = similarity[index]
+    idx = title_to_index.get(query)
+    if idx is None:
+        return jsonify([])
 
-    movie_list = sorted(
-        list(enumerate(distances)),
-        reverse=True,
-        key=lambda x: x[1]
-    )[1:6]
+    scores = cosine_similarity(feature_matrix[idx], feature_matrix).ravel()
+    top_indices = scores.argsort()[::-1]
 
     recommendations = []
-    for i in movie_list:
-        movie_data = movies.iloc[i[0]]
-        recommendations.append({
-            "id": int(movie_data.name),
-            "title": movie_data.title
-        })
+    for candidate_idx in top_indices:
+        if candidate_idx == idx:
+            continue
+        recommendations.append(
+            {
+                "id": int(candidate_idx),
+                "title": movie_titles[candidate_idx],
+            }
+        )
+        if len(recommendations) == 5:
+            break
+
     return jsonify(recommendations)
 
 
 @app.route("/movies", methods=["GET"])
+@app.route("/api/movies", methods=["GET"])
 def get_movies():
-    return jsonify(movies["title"].tolist())
+    return jsonify(movie_titles)
 
 
-@app.route("/movie/<int:id>", methods=["GET"])
-def movie_details(id):
-    if id not in movies_info.index or id not in movies_infomation.index:
+@app.route("/movie/<int:movie_index>", methods=["GET"])
+@app.route("/api/movie/<int:movie_index>", methods=["GET"])
+def movie_details(movie_index):
+    if movie_index < 0 or movie_index >= len(movies_df):
         return jsonify({"error": "Movie not found"}), 404
 
-    # genre from movie_info
-    movie_basic = movies_info.loc[id]
-
-    # other details from movie_information
-    movie_full = movies_infomation.loc[id]
-
-    return jsonify({
-        "id": int(id),
-        "title": movie_full["title"],
-        "overview": movie_full["overview"],
-        "release_date": movie_full["release_date"],
-        "runtime": int(movie_full["runtime"]) if pd.notna(movie_full["runtime"]) else None,
-        "vote_average": float(movie_full["vote_average"]) if pd.notna(movie_full["vote_average"]) else None,
-        "budget": int(movie_full["budget"]) if pd.notna(movie_full["budget"]) else None,
-        "revenue": int(movie_full["revenue"]) if pd.notna(movie_full["revenue"]) else None,
-
-        #  genre ONLY from movie_info
-        "genres": movie_basic["genres"],
-        "cast": movie_basic["cast"],
-        "crew": movie_basic["crew"],
-    })
-
-
-# budget , genre form movies , overview , release_date , revenue , runtime , vote_average
+    row = movies_df.iloc[movie_index]
+    return jsonify(
+        {
+            "id": int(movie_index),
+            "movie_id": _clean_int(row["movie_id"]),
+            "title": _clean_str(row["title"]),
+            "overview": _clean_str(row["overview"]),
+            "release_date": _clean_str(row["release_date"]),
+            "runtime": _clean_int(row["runtime"]),
+            "vote_average": _clean_float(row["vote_average"]),
+            "budget": _clean_int(row["budget"]),
+            "revenue": _clean_int(row["revenue"]),
+            "genres": row["genres_list"],
+            "cast": row["cast_list"],
+            "crew": row["crew_list"],
+        }
+    )
 
 
 if __name__ == "__main__":
-    app.run(
-        host=os.getenv("ML_HOST", "127.0.0.1"),
-        port=int(os.getenv("ML_PORT", 5001)),
-        debug=True
-    )
+    port = int(os.getenv("PORT") or os.getenv("ML_PORT", 5001))
+    host = os.getenv("ML_HOST", "0.0.0.0")
+    debug = os.getenv("FLASK_DEBUG", "false").lower() == "true"
+    app.run(host=host, port=port, debug=debug)
